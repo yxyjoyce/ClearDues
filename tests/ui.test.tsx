@@ -214,12 +214,13 @@ describe('ClearDues mobile interactions', () => {
     expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({ person: '周然', initialAmountCents: 1000 }))
   })
 
-  it('lets an edited debt select a person from the full ledger without changing its other fields', async () => {
+  it('lets an edited debt select a person from the full ledger and updates the selected interest defaults', async () => {
     const occurredDate = currentDate
     const dueDate = currentDate
     const { user } = renderApp([
       debt('edit', { person: '林晓', direction: 'owed', initialAmountCents: 23800, annualInterestRateBps: 425, occurredDate, dueDate, notes: '保留原欠款字段' }),
-      debt('historic-person', { person: '历史对象', occurredDate: dateInPreviousMonth }),
+      debt('historic-person', { person: '历史对象', annualInterestRateBps: 710, occurredDate: dateInPreviousMonth, updatedAt: `${currentDate}T00:00:01.000Z` }),
+      debt('latest-original-rate', { person: '林晓', annualInterestRateBps: 625, occurredDate: dateInPreviousMonth, updatedAt: `${currentDate}T00:00:02.000Z` }),
     ])
 
     const monthSelect = await screen.findByRole('combobox', { name: '选择月份' })
@@ -231,7 +232,15 @@ describe('ClearDues mobile interactions', () => {
     const editor = screen.getByRole('dialog', { name: '编辑记录' })
     const personSelect = within(editor).getByRole('combobox', { name: '选择已有欠款人' })
     expect(Array.from((personSelect as HTMLSelectElement).options).map((option) => option.value)).toContain('历史对象')
+    expect((within(editor).getByRole('spinbutton', { name: '年利率' }) as HTMLInputElement).value).toBe('4.25')
     await user.selectOptions(personSelect, '历史对象')
+    expect((within(editor).getByRole('spinbutton', { name: '年利率' }) as HTMLInputElement).value).toBe('7.1')
+    await user.selectOptions(personSelect, '林晓')
+    expect((within(editor).getByRole('spinbutton', { name: '年利率' }) as HTMLInputElement).value).toBe('6.25')
+    await user.selectOptions(personSelect, '历史对象')
+    const rateInput = within(editor).getByRole('spinbutton', { name: '年利率' })
+    await user.clear(rateInput)
+    await user.type(rateInput, '9.25')
     await user.click(within(editor).getByRole('button', { name: '保存欠款' }))
 
     expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({
@@ -239,7 +248,7 @@ describe('ClearDues mobile interactions', () => {
       person: '历史对象',
       direction: 'owed',
       initialAmountCents: 23800,
-      annualInterestRateBps: 425,
+      annualInterestRateBps: 925,
       occurredDate,
       dueDate,
       notes: '保留原欠款字段',
@@ -247,16 +256,26 @@ describe('ClearDues mobile interactions', () => {
   })
 
   it('keeps free-text person entry available while editing a debt', async () => {
-    const { user } = renderApp([debt('edit', { initialAmountCents: 23800, notes: '原备注' })])
-    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    const { user } = renderApp([
+      debt('edit', { initialAmountCents: 23800, annualInterestRateBps: 500, notes: '原备注' }),
+      debt('no-interest', { person: '无息对象', annualInterestRateBps: null }),
+    ])
+    const card = (await screen.findByRole('heading', { name: '林晓' })).closest('.debt-summary-card') as HTMLElement
+    await user.click(within(card).getByRole('button', { name: '查看详情' }))
     await user.click(within(screen.getByRole('dialog', { name: '林晓' })).getByRole('button', { name: /编辑欠款 林晓/ }))
 
     const editor = screen.getByRole('dialog', { name: '编辑记录' })
+    await user.selectOptions(within(editor).getByRole('combobox', { name: '选择已有欠款人' }), '无息对象')
+    expect((within(editor).getByRole('checkbox', { name: '包含利息' }) as HTMLInputElement).checked).toBe(false)
+    await user.selectOptions(within(editor).getByRole('combobox', { name: '选择已有欠款人' }), '林晓')
+    expect((within(editor).getByRole('spinbutton', { name: '年利率' }) as HTMLInputElement).value).toBe('5')
     await user.click(within(editor).getByRole('button', { name: '新增欠款人' }))
+    expect((within(editor).getByRole('checkbox', { name: '包含利息' }) as HTMLInputElement).checked).toBe(false)
+    expect(within(editor).queryByRole('spinbutton', { name: '年利率' })).toBeNull()
     await user.type(within(editor).getByPlaceholderText('例如：林晓'), '周然')
     await user.click(within(editor).getByRole('button', { name: '保存欠款' }))
 
-    expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({ id: 'edit', person: '周然', initialAmountCents: 23800, notes: '原备注' }))
+    expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({ id: 'edit', person: '周然', initialAmountCents: 23800, annualInterestRateBps: null, notes: '原备注' }))
   })
 
   it('matches normalized person names in the editor while retaining the edited name when unchanged', async () => {
