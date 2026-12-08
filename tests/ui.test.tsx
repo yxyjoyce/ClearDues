@@ -214,6 +214,75 @@ describe('ClearDues mobile interactions', () => {
     expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({ person: '周然', initialAmountCents: 1000 }))
   })
 
+  it('lets an edited debt select a person from the full ledger without changing its other fields', async () => {
+    const occurredDate = currentDate
+    const dueDate = currentDate
+    const { user } = renderApp([
+      debt('edit', { person: '林晓', direction: 'owed', initialAmountCents: 23800, annualInterestRateBps: 425, occurredDate, dueDate, notes: '保留原欠款字段' }),
+      debt('historic-person', { person: '历史对象', occurredDate: dateInPreviousMonth }),
+    ])
+
+    const monthSelect = await screen.findByRole('combobox', { name: '选择月份' })
+    await user.selectOptions(monthSelect, currentDate.slice(0, 7))
+    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    const details = screen.getByRole('dialog', { name: '林晓' })
+    await user.click(within(details).getByRole('button', { name: /编辑欠款 林晓/ }))
+
+    const editor = screen.getByRole('dialog', { name: '编辑记录' })
+    const personSelect = within(editor).getByRole('combobox', { name: '选择已有欠款人' })
+    expect(Array.from((personSelect as HTMLSelectElement).options).map((option) => option.value)).toContain('历史对象')
+    await user.selectOptions(personSelect, '历史对象')
+    await user.click(within(editor).getByRole('button', { name: '保存欠款' }))
+
+    expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'edit',
+      person: '历史对象',
+      direction: 'owed',
+      initialAmountCents: 23800,
+      annualInterestRateBps: 425,
+      occurredDate,
+      dueDate,
+      notes: '保留原欠款字段',
+    }))
+  })
+
+  it('keeps free-text person entry available while editing a debt', async () => {
+    const { user } = renderApp([debt('edit', { initialAmountCents: 23800, notes: '原备注' })])
+    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    await user.click(within(screen.getByRole('dialog', { name: '林晓' })).getByRole('button', { name: /编辑欠款 林晓/ }))
+
+    const editor = screen.getByRole('dialog', { name: '编辑记录' })
+    await user.click(within(editor).getByRole('button', { name: '新增欠款人' }))
+    await user.type(within(editor).getByPlaceholderText('例如：林晓'), '周然')
+    await user.click(within(editor).getByRole('button', { name: '保存欠款' }))
+
+    expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({ id: 'edit', person: '周然', initialAmountCents: 23800, notes: '原备注' }))
+  })
+
+  it('matches normalized person names in the editor while retaining the edited name when unchanged', async () => {
+    const { user } = renderApp([
+      debt('edit', { person: ' alice ', notes: '当前记录', occurredDate: currentDate, updatedAt: `${currentDate}T00:00:00.000Z` }),
+      debt('alias', { person: 'ALICE', occurredDate: dateInPreviousMonth, updatedAt: `${currentDate}T00:00:01.000Z` }),
+      debt('first-option', { person: 'Zoe', occurredDate: dateInPreviousMonth, updatedAt: `${currentDate}T00:00:02.000Z` }),
+    ])
+
+    await user.selectOptions(await screen.findByRole('combobox', { name: '选择月份' }), currentDate.slice(0, 7))
+    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    await user.click(within(screen.getByRole('dialog', { name: /alice/i })).getByRole('button', { name: /编辑欠款/ }))
+
+    const editor = screen.getByRole('dialog', { name: '编辑记录' })
+    const personSelect = within(editor).getByRole('combobox', { name: '选择已有欠款人' }) as HTMLSelectElement
+    expect(Array.from(personSelect.options).map((option) => option.value)).toEqual(['Zoe', 'ALICE'])
+    expect(personSelect.value).toBe('ALICE')
+
+    await user.click(within(editor).getByRole('button', { name: '新增欠款人' }))
+    await user.click(within(editor).getByRole('button', { name: '选择已有欠款人' }))
+    expect((within(editor).getByRole('combobox', { name: '选择已有欠款人' }) as HTMLSelectElement).value).toBe('ALICE')
+    await user.click(within(editor).getByRole('button', { name: '保存欠款' }))
+
+    expect(mocks.saveDebtOffline).toHaveBeenCalledWith(expect.objectContaining({ id: 'edit', person: 'alice', notes: '当前记录' }))
+  })
+
   it('opens a single overview quick repayment directly and keeps card actions separate', async () => {
     const { user } = renderApp([debt('d1')])
     const card = (await screen.findByText('林晓')).closest('.debt-summary-card') as HTMLElement
