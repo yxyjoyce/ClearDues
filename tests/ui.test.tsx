@@ -616,6 +616,26 @@ describe('ClearDues mobile interactions', () => {
     expect(stylesText).not.toMatch(/\.detail-debt-row[^}]*grid-row\s*:/)
   })
 
+  it('shows remaining principal per detail row while keeping interest in the group total', async () => {
+    const occurredDate = new Date(`${currentDate}T12:00:00`)
+    occurredDate.setFullYear(occurredDate.getFullYear() - 1)
+    const startDate = todayLocalDate(occurredDate)
+    const interestDebt = debt('interest-partial', { occurredDate: startDate, initialAmountCents: 36500, annualInterestRateBps: 10000 })
+    const partialPayment = repayment('partial', { debtId: interestDebt.id, amountCents: 5000, date: dateInPreviousMonth })
+    const balance = calculateDebtBalance(interestDebt, [partialPayment], currentDate)
+    const { user } = renderApp([interestDebt], [partialPayment])
+
+    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    const detail = screen.getByRole('dialog', { name: '林晓' })
+    const row = detail.querySelector('.detail-debt-row') as HTMLElement
+
+    expect(row.querySelector('.detail-row-amount')?.textContent).toBe(formatYuan(balance.principalRemainingCents))
+    expect(row.querySelector('.detail-row-interest-amount')?.textContent).toBe(`未付利息 ${formatYuan(balance.interestRemainingCents)}`)
+    expect(detail.querySelector('.detail-balance-total')?.textContent).toBe(formatYuan(balance.totalRemainingCents))
+    expect(balance.principalRemainingCents).toBeLessThan(interestDebt.initialAmountCents)
+    expect(balance.interestRemainingCents).toBeGreaterThan(0)
+  })
+
   it('expands and collapses each debt summary independently', async () => {
     const longNote = '这是一条较长的欠款备注，展开后需要完整显示备注和利息摘要内容'
     const { user } = renderApp([
