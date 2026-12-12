@@ -636,6 +636,41 @@ describe('ClearDues mobile interactions', () => {
     expect(balance.interestRemainingCents).toBeGreaterThan(0)
   })
 
+  it('shows overview detail principal with interest separate and keeps no-interest total and group repayment amount', async () => {
+    const occurredDate = new Date(`${currentDate}T12:00:00`)
+    occurredDate.setFullYear(occurredDate.getFullYear() - 1)
+    const interestDebt = debt('overview-interest', { occurredDate: todayLocalDate(occurredDate), initialAmountCents: 36500, annualInterestRateBps: 10000, notes: '有息部分还款' })
+    const noInterestDebt = debt('overview-no-interest', { initialAmountCents: 20000, notes: '无息部分还款' })
+    const payments = [
+      repayment('overview-interest-payment', { debtId: interestDebt.id, amountCents: 5000, date: dateInPreviousMonth }),
+      repayment('overview-no-interest-payment', { debtId: noInterestDebt.id, amountCents: 4000 }),
+    ]
+    const interestBalance = calculateDebtBalance(interestDebt, payments, currentDate)
+    const noInterestBalance = calculateDebtBalance(noInterestDebt, payments, currentDate)
+    const { user } = renderApp([interestDebt, noInterestDebt], payments)
+    const detailsSection = await screen.findByRole('heading', { name: '欠款明细' }).then((heading) => heading.closest('section') as HTMLElement)
+    const rows = Array.from(detailsSection.querySelectorAll<HTMLButtonElement>('.debt-record'))
+    const interestRow = rows.find((row) => row.querySelector('.record-note')?.textContent === interestDebt.notes)!
+    const noInterestRow = rows.find((row) => row.querySelector('.record-note')?.textContent === noInterestDebt.notes)!
+
+    expect(interestRow.querySelector('.record-amount')?.textContent).toBe(formatYuan(interestBalance.principalRemainingCents))
+    expect(interestRow.querySelector('.record-interest')?.textContent).toBe(`未付利息 ${formatYuan(interestBalance.interestRemainingCents)}`)
+    expect(interestRow.getAttribute('aria-label')).toContain(formatYuan(interestBalance.principalRemainingCents))
+    expect(interestRow.getAttribute('aria-label')).not.toContain(formatYuan(interestBalance.totalRemainingCents))
+    expect(noInterestRow.querySelector('.record-amount')?.textContent).toBe(formatYuan(noInterestBalance.totalRemainingCents))
+    expect(noInterestRow.getAttribute('aria-label')).toContain(formatYuan(noInterestBalance.totalRemainingCents))
+    expect(detailsSection.querySelectorAll('.record-interest')).toHaveLength(1)
+
+    const summaryCard = detailsSection.parentElement?.querySelector('.debt-summary-card')
+    expect(summaryCard?.querySelector('.group-balance')?.textContent).toBe(formatYuan(interestBalance.totalRemainingCents + noInterestBalance.totalRemainingCents))
+    expect(summaryCard?.querySelector('.quick-repayment')?.textContent).toContain('去还款')
+    expect(interestBalance.principalRemainingCents).toBeLessThan(interestDebt.initialAmountCents)
+    expect(interestBalance.interestRemainingCents).toBeGreaterThan(0)
+
+    await user.click(interestRow)
+    expect(screen.getByRole('dialog', { name: '编辑记录' })).toBeTruthy()
+  })
+
   it('expands and collapses each debt summary independently', async () => {
     const longNote = '这是一条较长的欠款备注，展开后需要完整显示备注和利息摘要内容'
     const { user } = renderApp([
