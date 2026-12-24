@@ -1,4 +1,4 @@
-import { ledgerDb, readLocalLedger } from './db'
+import { ledgerDb } from './db'
 import { coalesceOutbox } from './outbox'
 import { supabase } from './supabase'
 import type { Debt, OutboxOperation, Repayment } from './types'
@@ -23,41 +23,69 @@ export function fromRemote(entity: OutboxOperation['entity'], row: Record<string
   return { id: String(row.id), userId: String(row.user_id), debtId: String(row.debt_id), amountCents: Number(row.amount_cents), date: String(row.date), notes: String(row.notes ?? ''), deletedAt: row.deleted_at ? String(row.deleted_at) : null, updatedAt: String(row.updated_at) }
 }
 
-async function clearOutboxRecord(entity: OutboxOperation['entity'], entityId: string): Promise<void> {
-  await ledgerDb.outbox.filter((item) => item.entity === entity && item.entityId === entityId).delete()
+async function finishOperation(ids: string[], remote?: Debt | Repayment): Promise<void> {
+  await ledgerDb.transaction('rw', ledgerDb.debts, ledgerDb.repayments, ledgerDb.outbox, async () => {
+    await ledgerDb.outbox.bulkDelete(ids)
+    if (!remote) return
+    const entity = 'person' in remote ? 'debt' : 'repayment'
+    const pending = await ledgerDb.outbox.filter((item) => item.entity === entity && item.entityId === remote.id).count()
+    if (pending) return
+    if (entity === 'debt') {
+      const current = await ledgerDb.debts.get(remote.id)
+      if (!current || current.updatedAt <= remote.updatedAt) await ledgerDb.debts.put(remote as Debt)
+    } else {
+      const current = await ledgerDb.repayments.get(remote.id)
+      if (!current || current.updatedAt <= remote.updatedAt) await ledgerDb.repayments.put(remote as Repayment)
+    }
+  })
 }
 
-export async function syncLedger(userId: string): Promise<{ synced: boolean; pending: number; error?: string }> {
+type SyncResult = { synced: boolean; pending: number; error?: string }
+const syncingAccounts = new Map<string, Promise<SyncResult>>()
+const requestedAgain = new Set<string>()
+
+export function syncLedger(userId: string): Promise<SyncResult> {
+  const existing = syncingAccounts.get(userId)
+  if (existing) { requestedAgain.add(userId); return existing }
+  const task = (async () => {
+    let result: SyncResult
+    do {
+      requestedAgain.delete(userId)
+      result = await syncAccount(userId)
+    } while (result.synced && requestedAgain.has(userId))
+    return result
+  })().finally(() => {
+    if (syncingAccounts.get(userId) === task) { syncingAccounts.delete(userId); requestedAgain.delete(userId) }
+  })
+  syncingAccounts.set(userId, task)
+  return task
+}
+
+async function syncAccount(userId: string): Promise<SyncResult> {
   if (!supabase) return { synced: false, pending: await ledgerDb.outbox.count(), error: '未配置 Supabase' }
-  const pending = coalesceOutbox(await ledgerDb.outbox.toArray()).filter((item) => item.payload.userId === userId)
+  const snapshot = (await ledgerDb.outbox.toArray()).filter((item) => item.payload.userId === userId)
+  const pending = coalesceOutbox(snapshot)
   for (const operation of pending) {
+    const ids = snapshot.filter((item) => item.entity === operation.entity && item.entityId === operation.entityId).map((item) => item.id)
     const table = tableFor(operation.entity)
     const { data: serverRow, error: readError } = await supabase.from(table).select('*').eq('id', operation.entityId).maybeSingle()
     if (readError) return { synced: false, pending: pending.length, error: readError.message }
     if (serverRow && String(serverRow.updated_at) > operation.updatedAt) {
       const local = fromRemote(operation.entity, serverRow)
-      if (operation.entity === 'debt') await ledgerDb.debts.put(local as Debt)
-      else await ledgerDb.repayments.put(local as Repayment)
-      await clearOutboxRecord(operation.entity, operation.entityId)
+      await finishOperation(ids, local)
       continue
     }
     const { error } = await supabase.from(table).upsert(toRemote(operation.entity, operation.payload) as never, { onConflict: 'id' })
     if (error) return { synced: false, pending: pending.length, error: error.message }
-    await clearOutboxRecord(operation.entity, operation.entityId)
+    await finishOperation(ids)
   }
-  const local = await readLocalLedger(userId)
-  const sources: Array<['debt' | 'repayment', Debt[] | Repayment[]]> = [['debt', local.debts], ['repayment', local.repayments]]
-  for (const [entity, rows] of sources) {
+  for (const entity of ['debt', 'repayment'] as const) {
     const table = entity === 'debt' ? 'debts' : 'repayments'
     const { data, error } = await supabase.from(table).select('*').eq('user_id', userId)
     if (error) return { synced: false, pending: await ledgerDb.outbox.count(), error: error.message }
     for (const row of data ?? []) {
       const remote = fromRemote(entity, row)
-      const existing = rows.find((item) => item.id === remote.id)
-      if (!existing || remote.updatedAt >= existing.updatedAt) {
-        if (entity === 'debt') await ledgerDb.debts.put(remote as Debt)
-        else await ledgerDb.repayments.put(remote as Repayment)
-      }
+      await finishOperation([], remote)
     }
   }
   return { synced: true, pending: await ledgerDb.outbox.count() }

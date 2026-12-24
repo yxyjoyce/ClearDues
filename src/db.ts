@@ -37,6 +37,24 @@ export async function saveDebtOffline(debt: Debt): Promise<void> {
   })
 }
 
+export async function renameDebtPersonOffline(userId: string, oldName: string, newName: string): Promise<Debt[]> {
+  const name = newName.trim()
+  const key = (value: string) => value.trim().toLocaleLowerCase()
+  if (!userId || !key(oldName) || !name) throw new Error('请输入往来对象名称。')
+  if (Array.from(name).length > 120) throw new Error('往来对象名称不能超过120个字符。')
+  return ledgerDb.transaction('rw', ledgerDb.debts, ledgerDb.outbox, async () => {
+    const rows = (await ledgerDb.debts.where('userId').equals(userId).toArray()).filter((row) => !row.deletedAt)
+    const matching = rows.filter((row) => key(row.person) === key(oldName))
+    if (!matching.length) throw new Error('往来对象已变更，请重新打开详情。')
+    if (key(name) !== key(oldName) && rows.some((row) => key(row.person) === key(name))) throw new Error('该名称已存在，请使用其他名称。')
+    const updatedAt = new Date().toISOString()
+    const updated = matching.map((row) => ({ ...row, person: name, updatedAt }))
+    await ledgerDb.debts.bulkPut(updated)
+    await ledgerDb.outbox.bulkPut(updated.map((row) => ({ id: crypto.randomUUID(), entity: 'debt' as const, entityId: row.id, action: 'upsert' as const, payload: row, updatedAt, attempts: 0 })))
+    return updated
+  })
+}
+
 export async function saveRepaymentOffline(repayment: Repayment): Promise<void> {
   await ledgerDb.transaction('rw', ledgerDb.repayments, ledgerDb.outbox, async () => {
     await ledgerDb.repayments.put(repayment)

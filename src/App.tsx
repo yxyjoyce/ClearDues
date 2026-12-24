@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownLeft, ArrowRight, CalendarDays, Calculator, Check, ChevronLeft, ChevronRight, Cloud, CloudOff, CreditCard, LogOut, Moon, Pencil, Plus, ReceiptText, RefreshCw, Settings, Sun, Trash2, UserRound, Users, Wallet, X } from 'lucide-react'
-import { readLocalLedger, saveDebtOffline, saveRepaymentOffline, saveRepaymentsOffline, softDeleteOffline } from './db'
+import { readLocalLedger, renameDebtPersonOffline, saveDebtOffline, saveRepaymentOffline, saveRepaymentsOffline, softDeleteOffline } from './db'
 import { formatCents, formatYuan, parseAmountToCents } from './money'
 import { asOfForMonth, calculateDebtBalance, formatAnnualInterestRate, MAX_ANNUAL_INTEREST_RATE_BPS, parseAnnualInterestRateBps, todayLocalDate } from './interest'
 import { allocateRepaymentAmount, areRepaymentBatchDebtsValid, calculateStats, debtBalance, debtOccurredDate, defaultDebtPerson, filterDebtsByMonth, filterRepaymentsThroughMonth, repaymentBalanceLimit, remainingCents, uniqueDebtPeople } from './stats'
@@ -71,6 +71,7 @@ export default function App() {
   const [repayments, setRepayments] = useState<Repayment[]>([])
   const [editor, setEditor] = useState<Editor>(null)
   const [detailKey, setDetailKey] = useState<string | null>(null)
+  const [renameGroup, setRenameGroup] = useState<DebtGroup | null>(null)
   const [detailOrigin, setDetailOrigin] = useState<DetailOrigin>('overview')
   const [repaymentChoices, setRepaymentChoices] = useState<DebtGroup | null>(null)
   const [syncing, setSyncing] = useState(false)
@@ -78,6 +79,8 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [authReady, setAuthReady] = useState(!supabase)
   const userId = user?.id ?? (isDemoEnabled ? 'demo' : null)
+  const currentUserId = useRef(userId)
+  currentUserId.current = userId
 
   useEffect(() => {
     try { window.localStorage.setItem(THEME_KEY, theme) } catch { /* storage is optional */ }
@@ -129,8 +132,8 @@ export default function App() {
     return () => { window.removeEventListener('online', handleOnline); window.removeEventListener('offline', handleOffline) }
   }, [user])
 
-  const visibleDebts = useMemo(() => debts.filter((item) => !item.deletedAt), [debts])
-  const visibleRepayments = useMemo(() => repayments.filter((item) => !item.deletedAt), [repayments])
+  const visibleDebts = useMemo(() => debts.filter((item) => !item.deletedAt && item.userId === userId), [debts, userId])
+  const visibleRepayments = useMemo(() => repayments.filter((item) => !item.deletedAt && item.userId === userId), [repayments, userId])
   const availableMonths = useMemo(() => ['all', ...new Set([...monthOptions(), ...visibleDebts.map((debt) => recordDate(debt).slice(0, 7))])], [visibleDebts])
   const selectedAsOf = useMemo(() => selectedMonth === 'all' ? today() : asOfForMonth(selectedMonth), [selectedMonth])
   const monthDebts = useMemo(() => selectedMonth === 'all' ? visibleDebts : filterDebtsByMonth(visibleDebts, selectedMonth), [visibleDebts, selectedMonth])
@@ -199,6 +202,15 @@ export default function App() {
     if (openDebts.length === 1 && currentOpenDebts.length <= 1) openRepayment(openDebts[0]); else setRepaymentChoices(group)
   }
   function openDetails(key: string, origin: DetailOrigin) { setDetailOrigin(origin); setDetailKey(key) }
+  async function renamePerson(group: DebtGroup, name: string) {
+    if (!userId) throw new Error('请先登录。')
+    const updated = await renameDebtPersonOffline(userId, group.person, name)
+    if (currentUserId.current !== userId) return
+    const byId = new Map(updated.map((row) => [row.id, row]))
+    setDebts((current) => current.map((row) => byId.get(row.id) ?? row))
+    setRenameGroup(null)
+    if (supabase && user) { if (navigator.onLine) void syncNow(); else setSyncMessage('当前离线，修改将暂存本地') }
+  }
   if (supabase && !authReady) return <main className="auth-gate" aria-busy="true"><div className="auth-card" role="status">正在恢复登录状态…</div></main>
   if (!userId) return <LoginGate />
 
@@ -206,24 +218,24 @@ export default function App() {
     {tab === 'overview' && <header className="topbar"><div className="brand-lockup"><span className="brand-mark" aria-hidden="true"><Wallet size={20} /></span><div className="brand-copy"><h1>ClearDues</h1></div></div><div className="topbar-tools"><label className="month-select"><CalendarDays size={15} /><select aria-label="选择月份" value={selectedMonth} onChange={(event) => setSelectedMonth(event.target.value)}>{availableMonths.map((value) => <option key={value} value={value}>{monthLabel(value)}</option>)}</select></label><div className="theme-toggle" role="group" aria-label="选择主题"><button className={theme === 'light' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('light')} aria-label="亮色主题" aria-pressed={theme === 'light'}><Sun size={19} /></button><button className={theme === 'dark' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('dark')} aria-label="暗色主题" aria-pressed={theme === 'dark'}><Moon size={19} /></button></div></div></header>}
     {tab === 'bills' && <header className="section-topbar bills-topbar"><div><h1>账单</h1></div><label className="month-select"><CalendarDays size={16} /><select aria-label="选择月份" value={selectedMonth} onChange={(event) => setSelectedMonth(event.target.value)}>{availableMonths.map((value) => <option key={value} value={value}>{monthLabel(value)}</option>)}</select></label></header>}
     {tab === 'settings' && <header className="section-topbar settings-topbar"><h1>设置</h1><div className="settings-brand"><span aria-hidden="true"><Wallet size={14} /></span><strong>ClearDues</strong></div></header>}
-    <main key={tab} className="page-content tab-transition">{tab === 'overview' && <Overview groups={groups} debts={monthDebts} stats={stats} month={selectedMonth} repayments={periodRepayments} asOf={selectedAsOf} onEdit={(item) => { setDetailKey(null); setEditor({ kind: 'debt', item }) }} onOpenDetails={(key) => openDetails(key, 'overview')} onRepay={openRepaymentGroup} />}{tab === 'bills' && <Bills groups={groups} onOpenDetails={(key) => openDetails(key, 'bills')} />}{tab === 'settings' && <SettingsPanel email={user?.email ?? null} authenticated={Boolean(user)} demo={isDemoEnabled && !user} theme={theme} setTheme={setTheme} syncing={syncing} syncMessage={syncMessage} configured={supabaseConfigured} onSyncNow={syncNow} onSignOut={signOut} />}</main>
+    <main key={tab} className="page-content tab-transition">{tab === 'overview' && <Overview onRename={setRenameGroup} groups={groups} debts={monthDebts} stats={stats} month={selectedMonth} repayments={periodRepayments} asOf={selectedAsOf} onEdit={(item) => { setDetailKey(null); setEditor({ kind: 'debt', item }) }} onOpenDetails={(key) => openDetails(key, 'overview')} onRepay={openRepaymentGroup} />}{tab === 'bills' && <Bills groups={groups} onOpenDetails={(key) => openDetails(key, 'bills')} />}{tab === 'settings' && <SettingsPanel email={user?.email ?? null} authenticated={Boolean(user)} demo={isDemoEnabled && !user} theme={theme} setTheme={setTheme} syncing={syncing} syncMessage={syncMessage} configured={supabaseConfigured} onSyncNow={syncNow} onSignOut={signOut} />}</main>
     <div className="bottom-dock"><div className="bottom-actions"><button className="add-debt-button" onClick={() => openNew('debt')}><Plus size={18} />新增欠款</button></div><nav className="bottom-nav" aria-label="主导航"><button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}><CreditCard size={19} /><span>总览</span></button><button className={tab === 'bills' ? 'active' : ''} onClick={() => setTab('bills')}><ReceiptText size={19} /><span>账单</span></button><button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}><Settings size={19} /><span>设置</span></button></nav></div>
-    {repaymentChoices && <RepaymentChoiceModal group={repaymentChoices} repayments={visibleRepayments} directDebts={userId ? currentOpenDebtsForGroup(repaymentChoices, visibleDebts, visibleRepayments, userId) : []} onClose={() => setRepaymentChoices(null)} onChoose={(selected, mode) => { setRepaymentChoices(null); if (selected.length === 1 && mode !== 'direct') openRepayment(selected[0]); else setEditor({ kind: 'repayment', debtIds: selected.map((item) => item.id), directEntry: mode === 'direct' }) }} />}{editor && <EditorModal key={`${editor.kind}:${editor.item?.id ?? 'new'}:${editor.debtIds?.join(',') ?? ''}:${editor.directEntry ? 'direct' : ''}`} editor={editor} userId={userId} debts={visibleDebts} repayments={visibleRepayments} onSave={saveEditor} onDelete={remove} onClose={() => setEditor(null)} />}{detailGroup && <DebtDetailModal group={detailGroup} repayments={periodRepayments} returnLabel={detailOrigin === 'bills' ? '返回账单' : '返回总览'} onClose={() => setDetailKey(null)} onEditDebt={(debt) => { setDetailKey(null); setEditor({ kind: 'debt', item: debt }) }} onDeleteDebt={remove} onAddRepayment={openRepaymentGroup} onEditRepayment={(item) => { setDetailKey(null); setEditor({ kind: 'repayment', item }) }} />}
+    {renameGroup && <RenamePersonModal person={renameGroup.person} onClose={() => setRenameGroup(null)} onSave={(name) => renamePerson(renameGroup, name)} />}{repaymentChoices && <RepaymentChoiceModal group={repaymentChoices} repayments={visibleRepayments} directDebts={userId ? currentOpenDebtsForGroup(repaymentChoices, visibleDebts, visibleRepayments, userId) : []} onClose={() => setRepaymentChoices(null)} onChoose={(selected, mode) => { setRepaymentChoices(null); if (selected.length === 1 && mode !== 'direct') openRepayment(selected[0]); else setEditor({ kind: 'repayment', debtIds: selected.map((item) => item.id), directEntry: mode === 'direct' }) }} />}{editor && <EditorModal key={`${editor.kind}:${editor.item?.id ?? 'new'}:${editor.debtIds?.join(',') ?? ''}:${editor.directEntry ? 'direct' : ''}`} editor={editor} userId={userId} debts={visibleDebts} repayments={visibleRepayments} onSave={saveEditor} onDelete={remove} onClose={() => setEditor(null)} />}{detailGroup && <DebtDetailModal group={detailGroup} repayments={periodRepayments} returnLabel={detailOrigin === 'bills' ? '返回账单' : '返回总览'} onClose={() => setDetailKey(null)} onEditDebt={(debt) => { setDetailKey(null); setEditor({ kind: 'debt', item: debt }) }} onDeleteDebt={remove} onAddRepayment={openRepaymentGroup} onEditRepayment={(item) => { setDetailKey(null); setEditor({ kind: 'repayment', item }) }} />}
   </div>
 }
 
-function Overview({ groups, debts, stats, month, repayments, asOf, onEdit, onOpenDetails, onRepay }: { groups: DebtGroup[]; debts: Debt[]; stats: ReturnType<typeof calculateStats>; month: string; repayments: Repayment[]; asOf: string; onEdit: (debt: Debt) => void; onOpenDetails: (key: string) => void; onRepay: (group: DebtGroup) => void }) {
+function Overview({ onRename, groups, debts, stats, month, repayments, asOf, onEdit, onOpenDetails, onRepay }: { onRename: (group: DebtGroup) => void; groups: DebtGroup[]; debts: Debt[]; stats: ReturnType<typeof calculateStats>; month: string; repayments: Repayment[]; asOf: string; onEdit: (debt: Debt) => void; onOpenDetails: (key: string) => void; onRepay: (group: DebtGroup) => void }) {
   const personCount = new Set(groups.map((group) => group.person.trim().toLocaleLowerCase())).size
   const oweGroups = groups.filter((group) => group.direction === 'owe')
   const oweInterest = oweGroups.reduce((sum, group) => sum + group.interestRemaining, 0)
   const owePrincipal = Math.max(0, stats.oweBalanceCents - oweInterest)
   const oweCount = debts.filter((debt) => debt.direction === 'owe').length
-  return <section className="overview-page"><div className="summary-card"><div className="summary-copy"><p className="card-kicker">{month === 'all' ? '全部待还' : month === today().slice(0, 7) ? '本月待还' : `${monthLabel(month)}待还`}</p><strong>{formatYuan(stats.oweBalanceCents)}</strong><span>本金 {formatYuan(owePrincipal)} · 利息 {formatYuan(oweInterest)} <i>· {oweCount} 笔欠款</i></span></div></div>{stats.owedBalanceCents > 0 && <div className="collection-note"><ArrowDownLeft size={17} /><span>待收 <strong>{formatYuan(stats.owedBalanceCents)}</strong></span></div>}{personCount > 1 && <div className="contacts-heading"><h2>全部往来</h2><span className="contacts-count">{personCount} 个往来</span></div>}{groups.length ? <div className="group-list">{groups.map((group) => <DebtSummaryCard key={group.key} group={group} onOpenDetails={() => onOpenDetails(group.key)} onRepay={() => onRepay(group)} />)}</div> : <EmptyState title="还没有欠款记录" description="从下方新增欠款开始，让每笔往来都有迹可循。" />}{groups.length > 0 && <DebtDetailsCard groups={groups} repayments={repayments} asOf={asOf} onEdit={onEdit} />}</section>
+  return <section className="overview-page"><div className="summary-card"><div className="summary-copy"><p className="card-kicker">{month === 'all' ? '全部待还' : month === today().slice(0, 7) ? '本月待还' : `${monthLabel(month)}待还`}</p><strong>{formatYuan(stats.oweBalanceCents)}</strong><span>本金 {formatYuan(owePrincipal)} · 利息 {formatYuan(oweInterest)} <i>· {oweCount} 笔欠款</i></span></div></div>{stats.owedBalanceCents > 0 && <div className="collection-note"><ArrowDownLeft size={17} /><span>待收 <strong>{formatYuan(stats.owedBalanceCents)}</strong></span></div>}{personCount > 1 && <div className="contacts-heading"><h2>全部往来</h2><span className="contacts-count">{personCount} 个往来</span></div>}{groups.length ? <div className="group-list">{groups.map((group) => <DebtSummaryCard key={group.key} group={group} onRename={() => onRename(group)} onOpenDetails={() => onOpenDetails(group.key)} onRepay={() => onRepay(group)} />)}</div> : <EmptyState title="还没有欠款记录" description="从下方新增欠款开始，让每笔往来都有迹可循。" />}{groups.length > 0 && <DebtDetailsCard groups={groups} repayments={repayments} asOf={asOf} onEdit={onEdit} />}</section>
 }
 
-function DebtSummaryCard({ group, onOpenDetails, onRepay }: { group: DebtGroup; onOpenDetails: () => void; onRepay: () => void }) {
+function DebtSummaryCard({ group, onRename, onOpenDetails, onRepay }: { group: DebtGroup; onRename: () => void; onOpenDetails: () => void; onRepay: () => void }) {
   const dueDates = group.debts.map((debt) => debt.dueDate).filter(Boolean) as string[]; const dueDate = dueDates.length ? dueDates.sort()[0].replaceAll('-', '.') : '无到期日'
-  return <article className="debt-summary-card"><button type="button" className="debt-summary-main" onClick={onOpenDetails} aria-label="查看详情"><div className="debt-summary-head"><h2>{group.person}</h2><strong className="group-balance">{formatYuan(group.remaining)}</strong></div><div className="debt-summary-meta"><span>{dueDate}</span>{group.interestRemaining > 0 && <span>{group.direction === 'owe' ? '未付利息' : '待收利息'} {formatYuan(group.interestRemaining)}</span>}</div><div className="compact-progress"><div className="progress-track"><div style={{ width: `${group.progress * 100}%` }} /></div><span>{Math.round(group.progress * 100)}%</span></div></button><div className="debt-summary-footer"><span>{group.direction === 'owe' ? '已还' : '已收'} {formatYuan(group.paid)}</span>{group.remaining > 0 && <button type="button" className="quick-repayment" onClick={onRepay}>{group.direction === 'owe' ? '去还款' : '去收款'}<ArrowRight size={16} aria-hidden="true" /></button>}</div></article>
+  return <article className="debt-summary-card"><div className="debt-summary-heading"><h2>{group.person}</h2><button type="button" className="rename-person-button" aria-label={`修改往来名称 ${group.person}`} onClick={onRename}><Pencil size={16} /></button><strong className="group-balance">{formatYuan(group.remaining)}</strong></div><button type="button" className="debt-summary-main" onClick={onOpenDetails} aria-label="查看详情"><div className="debt-summary-meta"><span>{dueDate}</span>{group.interestRemaining > 0 && <span>{group.direction === 'owe' ? '未付利息' : '待收利息'} {formatYuan(group.interestRemaining)}</span>}</div><div className="compact-progress"><div className="progress-track"><div style={{ width: `${group.progress * 100}%` }} /></div><span>{Math.round(group.progress * 100)}%</span></div></button><div className="debt-summary-footer"><span>{group.direction === 'owe' ? '已还' : '已收'} {formatYuan(group.paid)}</span>{group.remaining > 0 && <button type="button" className="quick-repayment" onClick={onRepay}>{group.direction === 'owe' ? '去还款' : '去收款'}<ArrowRight size={16} aria-hidden="true" /></button>}</div></article>
 }
 
 function DebtDetailsCard({ groups, repayments, asOf, onEdit }: { groups: DebtGroup[]; repayments: Repayment[]; asOf: string; onEdit: (debt: Debt) => void }) {
@@ -295,6 +307,26 @@ export function RepaymentChoiceModal({ group, repayments, directDebts = [], onCl
       <div className="choice-footer"><p>已选 {selectedDebts.length} 笔：<strong title={selectedDebts.map((debt) => debt.notes || '无备注').join('、')}>{selectedDebts.map((debt) => debt.notes || '无备注').join('、') || '请选择欠款'}</strong></p><button type="button" className="primary-button full" disabled={!selectedDebts.length || submitted.current || closing} onClick={() => continueToRepayment(selectedDebts)}>下一步 <ChevronRight size={18} /></button></div>
     </> : <div className="choice-empty" role="status"><p>{directDebts.length ? `当前月份没有未结清记录，可直接输入金额处理全部未结清${group.direction === 'owe' ? '欠款' : '待收款项'}。` : `这些欠款已结清，无需再记录${group.direction === 'owe' ? '还款' : '收款'}。`}</p><button className="outline-button" type="button" onClick={requestClose}>关闭</button></div>}
   </div>}</AnimatedLayer>
+}
+
+function RenamePersonModal({ person, onClose, onSave }: { person: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+  const [name, setName] = useState(person)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const busy = useRef(false)
+  async function submit(event: React.FormEvent) {
+    event.preventDefault()
+    if (busy.current) return
+    const trimmed = name.trim()
+    if (!trimmed || Array.from(trimmed).length > 120) { setError('请输入不超过120个字符的名称。'); return }
+    busy.current = true
+    setSaving(true)
+    setError('')
+    try { await onSave(trimmed) }
+    catch (failure) { setError(failure instanceof Error ? failure.message : '改名失败，请稍后重试。') }
+    finally { busy.current = false; setSaving(false) }
+  }
+  return <AnimatedLayer className="scrim" onClose={saving ? () => undefined : onClose}>{(close, closing) => <div className="modal-card" role="dialog" aria-modal="true" aria-label="修改往来名称" inert={closing}><form className="person-rename-form" onSubmit={submit}><h2>修改往来名称</h2><label>往来名称<input autoFocus value={name} onChange={(event) => setName(event.target.value)} disabled={saving} /></label><p>将修改该对象所有欠款记录的名称。</p>{error && <p className="error-message" role="alert">{error}</p>}<div><button className="outline-button" type="button" disabled={saving} onClick={close}>取消</button><button className="primary-button" type="submit" disabled={saving}>{saving ? '保存中…' : '保存名称'}</button></div></form></div>}</AnimatedLayer>
 }
 
 function DebtDetailModal({ group, repayments, returnLabel, onClose, onEditDebt, onDeleteDebt, onAddRepayment, onEditRepayment }: { group: DebtGroup; repayments: Repayment[]; returnLabel: string; onClose: () => void; onEditDebt: (debt: Debt) => void; onDeleteDebt: (item: Debt) => Promise<boolean>; onAddRepayment: (group: DebtGroup) => void; onEditRepayment: (repayment: Repayment) => void }) {

@@ -63,8 +63,18 @@ button { cursor: pointer; }
 .contacts-count { padding: 4px 10px; color: #111; border-radius: 999px; background: #fff1a8; font-size: 13px; font-weight: 700; }
 
 .group-list { display: grid; gap: 10px; }
-.debt-summary-card { min-width: 0; padding: 0 14px; color: var(--ink); border-radius: 14px; background: var(--surface); box-shadow: 0 4px 16px #524c1b0a; }
-.debt-summary-main { position: relative; display: block; width: 100%; min-width: 0; padding: 12px 0 2px; color: var(--ink); text-align: left; border: 0; background: transparent; }
+.debt-summary-card { position: relative; min-width: 0; padding: 0 14px; color: var(--ink); border-radius: 14px; background: var(--surface); box-shadow: 0 4px 16px #524c1b0a; }
+.debt-summary-main { position: static; display: block; width: 100%; min-width: 0; padding: 4px 0 2px; color: var(--ink); text-align: left; border: 0; background: transparent; }
+.debt-summary-main::after { position: absolute; inset: 0; border-radius: inherit; content: ""; }
+.debt-summary-heading { display: flex; align-items: center; gap: 6px; min-width: 0; padding-top: 8px; }
+.debt-summary-heading h2 { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.debt-summary-heading .group-balance { flex: 0 1 auto; max-width: 45%; margin-left: auto; text-align: right; }
+.rename-person-button, .debt-summary-card .quick-repayment { position: relative; z-index: 1; }
+.rename-person-button { display: grid; place-items: center; flex: 0 0 44px; height: 44px; padding: 0; color: var(--muted); border: 0; border-radius: 10px; background: transparent; }
+.rename-person-button:focus-visible { outline: 3px solid #f4d62f99; outline-offset: 2px; }
+.person-rename-form { display: grid; gap: 12px; }
+.person-rename-form label { display: grid; gap: 6px; }
+.person-rename-form > div { display: flex; justify-content: flex-end; gap: 8px; }
 .debt-summary-main:focus-visible, .quick-repayment:focus-visible, .detail-return-button:focus-visible, .detail-repayment-cta:focus-visible, .detail-row-note:focus-visible { outline: 3px solid #f4d62f88; outline-offset: 2px; }
 .debt-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .debt-summary-card h2 { min-width: 0; max-width: 100%; flex: 1 1 auto; margin: 0; overflow-wrap: anywhere; font-size: 20px; font-weight: 800; line-height: 1.25; letter-spacing: -.04em; }

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   supabase: null as null | { auth: Record<string, (...args: unknown[]) => unknown> },
   syncLedger: vi.fn(async () => ({ synced: true, pending: 0 }) as { synced: boolean; pending: number; error?: string }),
   saveDebtOffline: vi.fn(),
+  renameDebtPersonOffline: vi.fn(),
   saveRepaymentOffline: vi.fn(),
   saveRepaymentsOffline: vi.fn(),
   softDeleteOffline: vi.fn(),
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/db', () => ({
   readLocalLedger: vi.fn(async () => ({ debts: mocks.ledger.debts, repayments: mocks.ledger.repayments })),
   saveDebtOffline: mocks.saveDebtOffline,
+  renameDebtPersonOffline: mocks.renameDebtPersonOffline,
   saveRepaymentOffline: mocks.saveRepaymentOffline,
   saveRepaymentsOffline: mocks.saveRepaymentsOffline,
   softDeleteOffline: mocks.softDeleteOffline,
@@ -58,6 +60,7 @@ function renderApp(debts: Debt[], repayments: Repayment[] = []) {
 
 beforeEach(() => {
   mocks.saveDebtOffline.mockReset()
+  mocks.renameDebtPersonOffline.mockReset()
   mocks.saveRepaymentOffline.mockReset()
   mocks.saveRepaymentsOffline.mockReset()
   mocks.softDeleteOffline.mockReset()
@@ -78,6 +81,50 @@ afterEach(() => {
 })
 
 describe('ClearDues mobile interactions', () => {
+  it('renames a person from the overview without opening details or repayment', async () => {
+    const original = debt('rename', { person: '林晓' })
+    mocks.renameDebtPersonOffline.mockResolvedValue([{ ...original, person: '林小' }])
+    const { user } = renderApp([original])
+    await user.click(await screen.findByRole('button', { name: '修改往来名称 林晓' }))
+    const dialog = screen.getByRole('dialog', { name: '修改往来名称' })
+    const input = within(dialog).getByRole('textbox', { name: '往来名称' })
+    await user.clear(input)
+    await user.type(input, ' 林小 ')
+    await user.click(within(dialog).getByRole('button', { name: '保存名称' }))
+    expect(mocks.renameDebtPersonOffline).toHaveBeenCalledWith('demo', '林晓', '林小')
+    expect(await screen.findByRole('button', { name: '修改往来名称 林小' })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps a conflicting rename open and cancels without saving again', async () => {
+    mocks.renameDebtPersonOffline.mockRejectedValueOnce(new Error('该名称已存在，请使用其他名称。'))
+    const { user } = renderApp([debt('a'), debt('b', { person: '周然' })])
+    await user.click(await screen.findByRole('button', { name: '修改往来名称 林晓' }))
+    const dialog = screen.getByRole('dialog', { name: '修改往来名称' })
+    const input = within(dialog).getByRole('textbox', { name: '往来名称' })
+    await user.clear(input)
+    await user.type(input, '周然')
+    await user.click(within(dialog).getByRole('button', { name: '保存名称' }))
+    expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', '该名称已存在，请使用其他名称。')
+    await user.click(within(dialog).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(mocks.renameDebtPersonOffline).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens details and repayment independently of the rename action', async () => {
+    const { user } = renderApp([debt('a')])
+    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    expect(screen.getByRole('dialog', { name: '林晓' })).toBeTruthy()
+    expect(mocks.renameDebtPersonOffline).not.toHaveBeenCalled()
+  })
+
+  it('opens repayment without opening the rename form', async () => {
+    const { user } = renderApp([debt('a')])
+    await user.click(await screen.findByRole('button', { name: '去还款' }))
+    expect(screen.queryByRole('dialog', { name: '修改往来名称' })).toBeNull()
+    expect(mocks.renameDebtPersonOffline).not.toHaveBeenCalled()
+  })
+
   it('waits for a persisted session before choosing the login screen', async () => {
     mocks.demoEnabled = false
     mocks.supabaseConfigured = true
@@ -306,7 +353,7 @@ describe('ClearDues mobile interactions', () => {
     const { user } = renderApp([debt('d1')])
     const card = (await screen.findByText('林晓')).closest('.debt-summary-card') as HTMLElement
     const buttons = Array.from(card.querySelectorAll('button'))
-    expect(buttons).toHaveLength(2)
+    expect(buttons).toHaveLength(3)
     expect(buttons.every((button) => !button.querySelector('button'))).toBe(true)
     expect(within(card).getByRole('button', { name: '去还款' })).toBeTruthy()
 
@@ -949,7 +996,7 @@ describe('ClearDues mobile interactions', () => {
     expect(screen.queryByText('没有符合条件的往来')).toBeNull()
 
     await user.click(screen.getByRole('button', { name: '总览' }))
-    mocks.ledger.debts = [debt('d1')]
+    mocks.ledger.debts = [debt('d1', { userId: 'account-1' })]
     cleanup()
     render(<App />)
     await screen.findByText('林晓')
